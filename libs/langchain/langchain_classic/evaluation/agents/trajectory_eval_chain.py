@@ -103,10 +103,11 @@ class TrajectoryEvalChain(AgentTrajectoryEvaluator, LLMEvalChain):
 
     Example:
     ```python
-    from langchain_classic.agents import AgentType, initialize_agent
     from langchain_community.chat_models import ChatOpenAI
+    from langchain_core.agents import AgentAction
+    from langchain_core.tools import tool
     from langchain_classic.evaluation import TrajectoryEvalChain
-    from langchain_classic.tools import tool
+    from langgraph.prebuilt import create_react_agent
 
     @tool
     def geography_answers(country: str, question: str) -> str:
@@ -114,27 +115,42 @@ class TrajectoryEvalChain(AgentTrajectoryEvaluator, LLMEvalChain):
         return f"{country}? IDK - We may never know {question}."
 
     model = ChatOpenAI(model="gpt-3.5-turbo", temperature=0)
-    agent = initialize_agent(
-        tools=[geography_answers],
-        llm=model,
-        agent=AgentType.OPENAI_FUNCTIONS,
-        return_intermediate_steps=True,
-    )
+    agent = create_react_agent(model, [geography_answers])
 
     question = "How many dwell in the largest minor region in Argentina?"
-    response = agent(question)
+    result = agent.invoke({"messages": [("human", question)]})
+
+    # Extract intermediate steps from the message history
+    intermediate_steps = []
+    messages = result["messages"]
+    for i, msg in enumerate(messages):
+        if hasattr(msg, "tool_calls") and msg.tool_calls:
+            for tool_call in msg.tool_calls:
+                # Find corresponding tool message
+                for j in range(i + 1, len(messages)):
+                    if (hasattr(messages[j], "tool_call_id") and 
+                        messages[j].tool_call_id == tool_call["id"]):
+                        action = AgentAction(
+                            tool=tool_call["name"],
+                            tool_input=tool_call["args"],
+                            log=""
+                        )
+                        intermediate_steps.append((action, messages[j].content))
+                        break
 
     eval_chain = TrajectoryEvalChain.from_llm(
         llm=model, agent_tools=[geography_answers], return_reasoning=True
     )
 
-    result = eval_chain.evaluate_agent_trajectory(
+    final_output = result["messages"][-1].content
+
+    eval_result = eval_chain.evaluate_agent_trajectory(
         input=question,
-        agent_trajectory=response["intermediate_steps"],
-        prediction=response["output"],
+        agent_trajectory=intermediate_steps,
+        prediction=final_output,
         reference="Paris",
     )
-    print(result["score"])  # noqa: T201
+    print(eval_result["score"])  # noqa: T201
     # 0
 
     ```
